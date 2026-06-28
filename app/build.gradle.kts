@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val getuiAppId = providers.gradleProperty("GETUI_APPID").orElse("").get()
+
 android {
     namespace = "cn.rakumo.pricealert"
     compileSdk = 35
@@ -14,6 +16,7 @@ android {
         targetSdk = 35
         versionCode = 13
         versionName = "0.1.12"
+        manifestPlaceholders["GETUI_APPID"] = getuiAppId
     }
 
     buildTypes {
@@ -60,6 +63,8 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.6")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.getui:gtsdk:3.3.13.0")
+    implementation("com.getui:gtc:3.3.1.0")
 
     testImplementation("junit:junit:4.13.2")
 }

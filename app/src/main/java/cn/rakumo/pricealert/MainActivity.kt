@@ -260,6 +260,7 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         startPriceMonitorService(appContext)
+        GetuiDeviceRegistrar.tryRegister(appContext)
         appContext.bindService(
             Intent(appContext, PriceMonitorService::class.java),
             serviceConnection,
@@ -473,6 +474,7 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
             }
             if (apiKey.isNotBlank() || me != null) {
                 saveServerSettings()
+                GetuiDeviceRegistrar.tryRegister(appContext)
             }
         }.onFailure { error ->
             _uiState.update { it.copy(serverMessage = "Bad server response: ${error.message.orEmpty()}") }

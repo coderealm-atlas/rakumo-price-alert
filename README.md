@@ -2,6 +2,11 @@
 
 Android client for Rakumo price alerts.
 
+The phone is not the market-data monitor. Price monitoring and alert decisions
+run on the Rakumo server side; Android manages alert subscriptions and receives
+push notifications. This avoids relying on foreground services, WebSockets, or
+local alarms that stop working reliably when the screen is off.
+
 ## Getui Push
 
 The app integrates Getui Android SDK `3.3.13.0`. Build with the Getui app id

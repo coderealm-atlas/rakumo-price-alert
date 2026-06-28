@@ -34,6 +34,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +46,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 onServerUrlChange = viewModel::updateServerUrlText,
                 onServerTokenChange = viewModel::updateServerTokenText,
                 onServerEmailChange = viewModel::updateServerEmailText,
+                onRegisterPush = viewModel::registerPushDevice,
                 onRefresh = viewModel::refreshAll,
                 onEdit = viewModel::editSubscription,
                 onNew = viewModel::newSubscription,
@@ -128,6 +134,8 @@ data class PriceAlertSubscription(
     val market: String,
     val symbol: String,
     val streamKind: String,
+    val alertType: String,
+    val targetPrice: Double?,
     val thresholdPercent: Double,
     val windowSeconds: Int,
     val cooldownSeconds: Int,
@@ -143,6 +151,8 @@ data class PriceAlertSubscription(
             market = obj.optString("market", "futures_usdm"),
             symbol = obj.optString("symbol", ""),
             streamKind = obj.optString("stream_kind", "mark_price"),
+            alertType = obj.optString("alert_type", "percent_move"),
+            targetPrice = if (obj.has("target_price") && !obj.isNull("target_price")) obj.optDouble("target_price") else null,
             thresholdPercent = obj.optDouble("threshold_percent", 1.0),
             windowSeconds = obj.optInt("window_seconds", 1800),
             cooldownSeconds = obj.optInt("cooldown_seconds", 180),
@@ -180,6 +190,8 @@ data class PriceAlertEditorState(
     val market: String = "futures_usdm",
     val symbol: String = "ETHUSDT",
     val streamKind: String = "mark_price",
+    val alertType: String = "percent_move",
+    val targetPriceText: String = "",
     val thresholdPercentText: String = "1.0",
     val windowMinutesText: String = "30",
     val cooldownMinutesText: String = "3",
@@ -216,6 +228,7 @@ data class PriceAlertUiState(
     val subscriptions: List<PriceAlertSubscription> = emptyList(),
     val recentEvents: List<PriceAlertEvent> = emptyList(),
     val status: PriceAlertStatus = PriceAlertStatus(),
+    val pushStatus: GetuiRegistrationStatus = GetuiRegistrationStatus(),
     val editor: PriceAlertEditorState? = null,
 )
 
@@ -230,13 +243,17 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
                 serverUrlText = settings.serverUrl,
                 serverTokenText = settings.apiToken,
                 serverEmailText = settings.email,
+                pushStatus = GetuiDeviceRegistrar.status(appContext),
             )
         }
     )
     val uiState: StateFlow<PriceAlertUiState> = _uiState
 
     init {
-        GetuiDeviceRegistrar.tryRegister(appContext)
+        refreshPushStatus()
+        GetuiDeviceRegistrar.tryRegister(appContext) { newStatus ->
+            _uiState.update { it.copy(pushStatus = newStatus) }
+        }
     }
 
     fun updateServerUrlText(raw: String) {
@@ -247,7 +264,10 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
     fun updateServerTokenText(raw: String) {
         _uiState.update { it.copy(serverTokenText = raw) }
         saveServerSettings()
-        GetuiDeviceRegistrar.tryRegister(appContext)
+        refreshPushStatus()
+        GetuiDeviceRegistrar.tryRegister(appContext) { newStatus ->
+            _uiState.update { it.copy(pushStatus = newStatus) }
+        }
     }
 
     fun updateServerEmailText(raw: String) {
@@ -256,6 +276,7 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun refreshAll() {
+        refreshPushStatus()
         if (_uiState.value.serverTokenText.isBlank()) {
             _uiState.update { it.copy(message = "请先填写 Rakumo API Token。") }
             return
@@ -267,6 +288,28 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(subscriptions = subscriptions) }
             refreshStatusAndEvents()
         }
+    }
+
+    fun registerPushDevice() {
+        saveServerSettings()
+        refreshPushStatus()
+        _uiState.update { it.copy(message = "正在注册手机推送...") }
+        GetuiDeviceRegistrar.tryRegister(appContext, force = true) { newStatus ->
+            _uiState.update {
+                it.copy(
+                    pushStatus = newStatus,
+                    message = if (newStatus.registeredWithRakumo) {
+                        "手机推送已注册。"
+                    } else {
+                        "手机推送尚未注册成功，请查看下方状态提示。"
+                    },
+                )
+            }
+        }
+    }
+
+    private fun refreshPushStatus() {
+        _uiState.update { it.copy(pushStatus = GetuiDeviceRegistrar.status(appContext)) }
     }
 
     private fun refreshStatusAndEvents() {
@@ -299,6 +342,8 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
                     market = subscription.market,
                     symbol = subscription.symbol,
                     streamKind = subscription.streamKind,
+                    alertType = subscription.alertType,
+                    targetPriceText = subscription.targetPrice?.let { formatNumber(it) } ?: "",
                     thresholdPercentText = formatNumber(subscription.thresholdPercent),
                     windowMinutesText = (subscription.windowSeconds / 60).coerceAtLeast(1).toString(),
                     cooldownMinutesText = (subscription.cooldownSeconds / 60).coerceAtLeast(0).toString(),
@@ -328,10 +373,15 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(message = "交易对不能为空。") }
             return
         }
+        val targetPrice = editor.targetPriceText.toDoubleOrNull()
         val threshold = editor.thresholdPercentText.toDoubleOrNull()
         val windowMinutes = editor.windowMinutesText.toIntOrNull()
         val cooldownMinutes = editor.cooldownMinutesText.toIntOrNull()
-        if (threshold == null || threshold <= 0.0 || windowMinutes == null || windowMinutes <= 0) {
+        if (editor.alertType == "target_price" && (targetPrice == null || targetPrice <= 0.0)) {
+            _uiState.update { it.copy(message = "请填写有效的目标价格。") }
+            return
+        }
+        if (editor.alertType != "target_price" && (threshold == null || threshold <= 0.0 || windowMinutes == null || windowMinutes <= 0)) {
             _uiState.update { it.copy(message = "请填写有效的涨跌幅和时间窗口。") }
             return
         }
@@ -340,11 +390,15 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
             .put("market", editor.market.trim().ifBlank { "futures_usdm" })
             .put("symbol", symbol)
             .put("stream_kind", editor.streamKind.trim().ifBlank { "mark_price" })
-            .put("threshold_percent", threshold)
-            .put("window_seconds", windowMinutes * 60)
+            .put("alert_type", editor.alertType.trim().ifBlank { "percent_move" })
+            .put("threshold_percent", if (editor.alertType == "target_price") 1.0 else (threshold ?: 1.0))
+            .put("window_seconds", (windowMinutes ?: 30) * 60)
             .put("cooldown_seconds", (cooldownMinutes ?: 0) * 60)
             .put("disable_after_alert", editor.disableAfterAlert)
             .put("enabled", editor.enabled)
+        if (editor.alertType == "target_price") {
+            body.put("target_price", targetPrice ?: 0.0)
+        }
 
         val id = editor.id
         val method = if (id == null) "POST" else "PUT"
@@ -421,7 +475,9 @@ class PriceAlertViewModel(application: Application) : AndroidViewModel(applicati
                         }
                         val parsed = if (raw.isBlank()) JSONObject() else runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
                         saveServerSettings()
-                        GetuiDeviceRegistrar.tryRegister(appContext)
+                        GetuiDeviceRegistrar.tryRegister(appContext) { newStatus ->
+                            _uiState.update { state -> state.copy(pushStatus = newStatus) }
+                        }
                         onSuccess(parsed)
                     }
                 }
@@ -451,6 +507,7 @@ fun PriceAlertApp(
     onServerUrlChange: (String) -> Unit,
     onServerTokenChange: (String) -> Unit,
     onServerEmailChange: (String) -> Unit,
+    onRegisterPush: () -> Unit,
     onRefresh: () -> Unit,
     onEdit: (PriceAlertSubscription) -> Unit,
     onNew: () -> Unit,
@@ -478,6 +535,10 @@ fun PriceAlertApp(
                     onServerTokenChange = onServerTokenChange,
                     onServerEmailChange = onServerEmailChange,
                     onRefresh = onRefresh,
+                )
+                PushRegistrationCard(
+                    status = state.pushStatus,
+                    onRegisterPush = onRegisterPush,
                 )
                 StatusCard(state)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -515,32 +576,88 @@ private fun SettingsCard(
     onServerEmailChange: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
+    var settingsExpanded by remember {
+        mutableStateOf(state.serverTokenText.isBlank())
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("账号连接", fontWeight = FontWeight.Bold)
-            OutlinedTextField(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                value = state.serverUrlText,
-                onValueChange = onServerUrlChange,
-                label = { Text("Rakumo API 地址") },
-                singleLine = true,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("账号连接", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.serverTokenText.isBlank()) "未配置 API Token" else "已配置 API Token",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = { settingsExpanded = !settingsExpanded }) {
+                    Text(if (settingsExpanded) "收起" else "展开")
+                }
+            }
+            if (settingsExpanded) {
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = state.serverUrlText,
+                    onValueChange = onServerUrlChange,
+                    label = { Text("Rakumo API 地址") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = state.serverTokenText,
+                    onValueChange = onServerTokenChange,
+                    label = { Text("API Token") },
+                    supportingText = { Text("在 rakumo.cn/price-alerts 登录后生成 Android API Token，并粘贴到这里。") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = state.serverEmailText,
+                    onValueChange = onServerEmailChange,
+                    label = { Text("邮箱（备注）") },
+                    singleLine = true,
+                )
+                Button(onClick = onRefresh, enabled = !state.loading) {
+                    Text(if (state.loading) "处理中..." else "连接并刷新")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PushRegistrationCard(
+    status: GetuiRegistrationStatus,
+    onRegisterPush: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("手机推送", fontWeight = FontWeight.Bold)
+            Text(pushStatusSummary(status))
+            if (status.clientId.isNotBlank()) {
+                Text("Getui 设备 ID：${shortDeviceId(status.clientId)}")
+            }
+            Text("Getui 状态：${if (status.online) "在线" else "未确认在线"}")
+            if (status.lastRegisteredAtMs > 0L) {
+                Text("上次注册：${formatTimestamp(status.lastRegisteredAtMs)}")
+            }
+            if (status.lastHttpCode != 0 && status.lastHttpCode != 200) {
+                Text("Rakumo 返回：HTTP ${status.lastHttpCode}")
+            }
+            if (status.lastError.isNotBlank()) {
+                Text("最近错误：${status.lastError}")
+            }
+            Text(
+                pushStatusGuide(status),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
-                value = state.serverTokenText,
-                onValueChange = onServerTokenChange,
-                label = { Text("API Token") },
-                singleLine = true,
-            )
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
-                value = state.serverEmailText,
-                onValueChange = onServerEmailChange,
-                label = { Text("邮箱（备注）") },
-                singleLine = true,
-            )
-            Button(onClick = onRefresh, enabled = !state.loading) {
-                Text(if (state.loading) "处理中..." else "连接并刷新")
+            OutlinedButton(onClick = onRegisterPush, enabled = status.hasApiToken) {
+                Text("重新注册推送")
             }
         }
     }
@@ -577,7 +694,13 @@ private fun SubscriptionList(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.symbol, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text("${marketLabel(item.market)} · ${streamKindLabel(item.streamKind)}")
-                            Text("${formatNumber(item.thresholdPercent)}% / ${item.windowSeconds / 60} 分钟")
+                            Text(
+                                if (item.alertType == "target_price" && item.targetPrice != null) {
+                                    "目标价 ${formatNumber(item.targetPrice)}"
+                                } else {
+                                    "${formatNumber(item.thresholdPercent)}% / ${item.windowSeconds / 60} 分钟"
+                                }
+                            )
                             if (item.marketStatus.isNotBlank()) {
                                 Text("交易对状态：${marketStatusLabel(item.marketStatus)}${item.marketError.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}")
                             }
@@ -625,6 +748,24 @@ private fun EditorCard(
             )
             OutlinedTextField(
                 modifier = Modifier.fillMaxWidth(),
+                value = editor.alertType,
+                onValueChange = { value -> onFieldChange { it.copy(alertType = value) } },
+                label = { Text("提醒类型：percent_move 或 target_price") },
+                singleLine = true,
+            )
+            if (editor.alertType == "target_price") {
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = editor.targetPriceText,
+                    onValueChange = { value -> onFieldChange { it.copy(targetPriceText = value) } },
+                    label = { Text("目标价格") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
+            }
+            if (editor.alertType != "target_price") {
+            OutlinedTextField(
+                modifier = Modifier.fillMaxWidth(),
                 value = editor.thresholdPercentText,
                 onValueChange = { value -> onFieldChange { it.copy(thresholdPercentText = value) } },
                 label = { Text("涨跌幅百分比") },
@@ -639,6 +780,7 @@ private fun EditorCard(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
             )
+            }
             OutlinedTextField(
                 modifier = Modifier.fillMaxWidth(),
                 value = editor.cooldownMinutesText,
@@ -738,3 +880,23 @@ private fun directionLabel(direction: String): String = when (direction) {
     "down" -> "下跌"
     else -> direction
 }
+
+private fun pushStatusSummary(status: GetuiRegistrationStatus): String = when {
+    !status.hasApiToken -> "未连接 Rakumo 账号。"
+    status.clientId.isBlank() -> "尚未从 Getui 获取到本机推送 ID。"
+    status.registeredWithRakumo -> "已注册到 Rakumo，可以接收 App 推送。"
+    else -> "已获取本机推送 ID，但尚未注册到 Rakumo。"
+}
+
+private fun pushStatusGuide(status: GetuiRegistrationStatus): String = when {
+    !status.hasApiToken -> "请先在 rakumo.cn/price-alerts 登录，生成 Android API Token 后粘贴到账号连接。"
+    status.clientId.isBlank() -> "请确认已安装新版 App、允许通知权限并保持网络可用。Getui 初始化通常会在几秒内返回设备 ID。"
+    !status.registeredWithRakumo -> "请点击“重新注册推送”。注册成功后，网页端的 App 推送通知方式会自动可用。"
+    else -> "如果仍收不到提醒，请在网页端确认该提醒启用了 App 推送，且交易对提醒仍处于启用状态。"
+}
+
+private fun shortDeviceId(raw: String): String =
+    if (raw.length <= 14) raw else raw.take(8) + "..." + raw.takeLast(6)
+
+private fun formatTimestamp(epochMs: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(epochMs))

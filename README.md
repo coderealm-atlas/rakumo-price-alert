@@ -21,8 +21,12 @@ CID, the app stores it locally and reports it to the configured server with the
 logged-in bearer token:
 
 ```text
-POST /api/push-devices
+POST /apiv1/me/price-alert/push-devices
 ```
 
 The APK must not contain Getui `APPKEY` or `MASTERSECRET`; those belong on the
 server side only.
+
+Published APK builds should pass `GETUI_APPID` or keep it in
+`~/.rakumo-secrets.yml`; otherwise the phone cannot obtain a Getui CID and app
+push delivery will never work.

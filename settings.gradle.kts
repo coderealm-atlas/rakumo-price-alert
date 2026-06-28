@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ethusdt-price-alert"
+rootProject.name = "rakumo-price-alert"
 include(":app")

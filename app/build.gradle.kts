@@ -14,8 +14,8 @@ android {
         applicationId = "cn.rakumo.pricealert"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.2.0"
+        versionCode = 15
+        versionName = "0.2.1"
         manifestPlaceholders["GETUI_APPID"] = getuiAppId
     }
 
